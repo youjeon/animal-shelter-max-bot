@@ -8,8 +8,10 @@ aiohttp>=3.9
 pydantic>=2.7
 pydantic-settings>=2.2
 
-# ORM + асинхронный драйвер SQLite
-SQLAlchemy>=2.0
+# ORM + асинхронный драйвер SQLite.
+# Extra "asyncio" устанавливает библиотеку greenlet, обязательную для
+# sqlalchemy.ext.asyncio (без неё импорт падает с ImportError).
+SQLAlchemy[asyncio]>=2.0
 aiosqlite>=0.19
 
 # Планировщик (ежедневное обслуживание и резервное копирование)
