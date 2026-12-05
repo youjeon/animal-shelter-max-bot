@@ -45,7 +45,7 @@ APScheduler, gspread (Google Sheets), aiohttp, pydantic-settings.
 ├── tests/                # тесты (pytest)
 ├── deploy/               # systemd-юнит и конфиг nginx
 ├── scripts/              # вспомогательные скрипты
-├── .github/workflows/    # CI (запуск тестов)
+├── .github/workflows/    # CI (тесты) и автодеплой на VDS
 ├── requirements.txt      # основные зависимости
 ├── requirements-dev.txt  # зависимости для разработки и тестов
 └── .env.example          # образец конфигурации
@@ -57,7 +57,15 @@ APScheduler, gspread (Google Sheets), aiohttp, pydantic-settings.
   и настройке бота на VDS (сервер 213.109.107.112).
 - **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — внутреннее устройство, модули
   и поток данных.
+- **[docs/FILES.md](docs/FILES.md)** — роль и задачи каждого файла `.py`.
+- **[docs/AUTODEPLOY.md](docs/AUTODEPLOY.md)** — настройка автодеплоя на VDS.
 - **[.env.example](.env.example)** — описание всех переменных окружения.
+
+## Автодеплой
+
+При каждом push в ветку `main` GitHub Actions разворачивает бот на сервере через
+SSH (`.github/workflows/deploy.yml`). Подробности и первичная настройка — в
+[`docs/AUTODEPLOY.md`](docs/AUTODEPLOY.md).
 
 ## Тестирование
 
