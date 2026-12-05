@@ -49,14 +49,29 @@ python -m shelter_bot subscribe-webhook  # подписка webhook после �
 
 ---
 
-## 3. Подключение к серверу
+## 3. Подключение к серверу и права root
 
 ```bash
 ssh root@213.109.107.112
 ```
 
-Дальнейшие команды выполняются на сервере. Для запуска бота рекомендуется
-выделить отдельного пользователя (см. шаг 5).
+**Важно про права.** Все команды ниже (установка пакетов, создание пользователя,
+запуск службы) требуют **root**. Если вы зашли не под root, а под обычным
+пользователем (например, `srv1383` у провайдера Timeweb) — выполните команды
+`apt`, `useradd`, `systemctl` через `sudo`, либо сразу переключитесь на root:
+
+```bash
+sudo -i
+```
+
+После `sudo -i` промпт сменится на `root@...` (проверьте `whoami` → `root`), и
+команды этого руководства можно выполнять как есть. Если `sudo -i` пишет
+«not in the sudoers file», зайдите напрямую через `ssh root@213.109.107.112`
+(пароль root приходит от хостинг-провайдера).
+
+> Признак нехватки прав — ошибка при `apt` вида
+> `E: Could not open lock file /var/lib/apt/lists/lock ... Permission denied`.
+> Она означает, что команда выполняется не от root.
 
 ---
 
@@ -66,18 +81,28 @@ ssh root@213.109.107.112
 # Обновим пакеты
 sudo apt update && sudo apt upgrade -y
 
-# Python 3.11 и вспомогательные инструменты
-sudo apt install -y python3.11 python3.11-venv python3-pip git curl
+# Python, виртуальное окружение и вспомогательные инструменты
+sudo apt install -y python3 python3-venv python3-pip git curl
 
 # Сборка нативных зависимостей (для Pillow и т.п.)
 sudo apt install -y build-essential libjpeg-dev zlib1g-dev
 ```
 
-Проверка:
+Проверьте версию Python — боту нужен **3.11+**:
 
 ```bash
-python3.11 --version
+python3 --version
 ```
+
+- Если **3.11 и выше** (на Ubuntu 24.04 это 3.12) — всё готово, используйте `python3` далее.
+- Если **3.10 или ниже** (например, Ubuntu 22.04) — установите 3.11:
+
+  ```bash
+  sudo apt install -y python3.11 python3.11-venv
+  ```
+
+  и в командах ниже пишите `python3.11` вместо `python3`.
+
 
 ---
 
@@ -96,14 +121,23 @@ sudo chown shelterbot:shelterbot /opt/shelter_bot
 
 ## 6. Получение исходного кода
 
-Склонируйте репозиторий и разместите файлы проекта в `/opt/shelter_bot`.
+Склонируйте репозиторий в `/opt/shelter_bot`.
+
+> **Про видимость репозитория.** Чтобы `git clone`/`git pull` работали по HTTPS
+> **без запроса логина/пароля**, репозиторий должен быть **публичным**
+> (GitHub → Settings → Danger Zone → Change visibility → make public). Если он
+> приватный, git спросит «Username/Password» и завершится ошибкой
+> `Authentication failed`. Сделайте репозиторий публичным (в нём нет секретов —
+> `.env` в git не попадает) либо настройте Personal Access Token.
 
 ```bash
-# Вариант А: клонировать репозиторий
+# Клонировать репозиторий (от пользователя shelterbot, которому принадлежит каталог)
 sudo -u shelterbot git clone https://github.com/youjeon/animal-shelter-max-bot.git /opt/shelter_bot
-
-# Вариант Б (если исходники уже на машине/в архиве): скопировать их вручную.
 ```
+
+> Если предыдущая неудачная попытка оставила непустой каталог `/opt/shelter_bot`,
+> сначала очистите его: `rm -rf /opt/shelter_bot`, затем повторите `mkdir`/`chown`
+> из шага 5 и клонирование снова.
 
 > Важно про структуру каталогов. Точка входа — пакет `shelter_bot` (именно папка
 > с файлами `__init__.py`, `__main__.py`, `bot.py`, `config.py` и др.), а сам бот
@@ -148,8 +182,8 @@ sudo -u shelterbot git clone https://github.com/youjeon/animal-shelter-max-bot.g
 ```bash
 cd /opt/shelter_bot
 
-# Виртуальное окружение
-sudo -u shelterbot python3.11 -m venv .venv
+# Виртуальное окружение (python3 = проверенная на шаге 4 версия 3.11+)
+sudo -u shelterbot python3 -m venv .venv
 
 # Установка зависимостей
 sudo -u shelterbot .venv/bin/pip install --upgrade pip
@@ -234,16 +268,57 @@ sudo -u shelterbot .venv/bin/python -m shelter_bot check-max
 
 ---
 
-## 9. Локальная проверка перед запуском
+## 9. Проверка перед запуском
 
 ```bash
 cd /opt/shelter_bot
 sudo -u shelterbot .venv/bin/python -m shelter_bot check
 ```
 
-Ожидаемый результат — JSON-строка с `"database": "ok"`, числом обработчиков и
-количеством администраторов. Если выводится ошибка конфигурации — проверьте
-`.env` (токен, `ADMIN_IDS`, часовой пояс).
+Ожидаемый результат — JSON-строка, например:
+
+```json
+{"database": "ok", "max_handlers": 3, "admin_count": 1, "google_configured": false, "network_used": false}
+```
+
+Разбор полей:
+
+- `database: ok` — база создана и инициализирована;
+- `max_handlers: 3` — зарегистрировано 3 обработчика событий;
+- `admin_count` — сколько администраторов взято из `ADMIN_IDS`;
+- `google_configured: false` — Google Sheets не подключён (нормально, он опционален);
+- `network_used: false` — проверка **офлайн**, токен ещё не проверялся в сети.
+
+### Проверка токена в сети
+
+`check` не обращался в интернет, поэтому отдельно проверьте токен:
+
+```bash
+sudo -u shelterbot .venv/bin/python -m shelter_bot check-max
+```
+
+Ожидается JSON с `"ok": true`, именем бота (`username`) и `webhook_count: 0`.
+Если `webhook_count` больше нуля — у бота уже есть webhook-подписка (см. раздел
+14); если ошибка — неверный токен или нет доступа к сети.
+
+### Если `check` падает с ошибкой импорта
+
+Команда `check` не показывает детали и пишет лишь `... Операция не выполнена
+(ImportError)`. Чтобы увидеть точную причину, выполните импорты напрямую:
+
+```bash
+sudo -u shelterbot /opt/shelter_bot/.venv/bin/python -c "from shelter_bot.bot import create_dispatcher; from shelter_bot.db import Database; from shelter_bot.service import ShelterService; print('ok')"
+```
+
+Полный traceback укажет на недостающий модуль. Частый случай —
+`ModuleNotFoundError: No module named 'greenlet'` — лечится установкой
+дополнения asyncio:
+
+```bash
+sudo -u shelterbot .venv/bin/pip install "SQLAlchemy[asyncio]"
+```
+
+(в актуальном `requirements.txt` эта зависимость уже учтена).
 
 ---
 
@@ -275,6 +350,23 @@ sudo systemctl restart shelter-bot   # перезапуск
 sudo systemctl stop shelter-bot      # остановка
 sudo systemctl status shelter-bot    # статус
 ```
+
+### Проверка работы бота
+
+В статусе должно быть `active (running)`. В журнале при успешном старте видны
+строки: `MAX бот запущен в режиме разработки polling`, `Бот: @...`,
+`Зарегистрировано 3 обработчиков событий`. Затем откройте личный чат с ботом в
+MAX и отправьте `/id` — бот должен ответить вашим `user_id`.
+
+### Ожидаемые предупреждения (это нормально)
+
+- `Google Sheets не подключён; задачи сохраняются...` — интеграция с таблицей
+  выключена (она опциональна).
+- `Integration job ... failed: RuntimeError` — фоновый воркер не может выгрузить
+  данные в таблицу Google Sheets, которой нет. Безвредно: задача повторяется с
+  экспоненциальной задержкой (вплоть до 1 раза в час). Исчезает после
+  подключения Google Sheets (раздел 8.3).
+
 
 ---
 
@@ -370,6 +462,9 @@ sudo ufw allow 'Nginx Full'
 
 | Проблема | Причина / решение |
 |----------|-------------------|
+| `apt` пишет `Could not open lock file ... Permission denied` | Команда выполняется не от root. Используйте `sudo`, либо `sudo -i`. |
+| `git clone` спрашивает «Username/Password» и падает с `Authentication failed` | Репозиторий приватный. Сделайте его публичным (см. раздел 6) либо настройте PAT. |
+| `check` завершается с `... Операция не выполнена (ImportError)` | Подробности скрыты. Выполните прямой импорт (раздел 9), чтобы увидеть traceback. Часто не хватает `greenlet` → `pip install "SQLAlchemy[asyncio]"`. |
 | `Ошибка конфигурации...` при старте | Неверный `.env`: проверьте `MAX_BOT_TOKEN`, `ADMIN_IDS` (положительные числа), `TIMEZONE`, webhook-настройки (если `MODE=webhook`). |
 | Polling не стартует: «у бота уже есть webhook-подписка» | У бота уже зарегистрирован webhook. Либо удалите подписку, либо переключите `MODE=webhook`. |
 | `check-max` не отвечает | Нет доступа к `*.max.ru`/`*.oneme.ru`, неверный токен или сетевой файрвол. |
@@ -381,12 +476,27 @@ sudo ufw allow 'Nginx Full'
 
 ## 15. Обновление бота
 
+Вручную:
+
 ```bash
 cd /opt/shelter_bot
 sudo -u shelterbot git pull
 sudo -u shelterbot .venv/bin/pip install -r requirements.txt
 sudo systemctl restart shelter-bot
 ```
+
+То же самое делает готовый скрипт `scripts/update.sh`:
+
+```bash
+sudo bash /opt/shelter_bot/scripts/update.sh
+```
+
+**Автодеплой.** Эти действия можно автоматизировать: при каждом `git push` в
+`main` GitHub Actions подключается к серверу по SSH и выполняет `update.sh`
+(workflow `.github/workflows/deploy.yml`). Настройка секретов (`VDS_HOST`,
+`VDS_USER`, `VDS_SSH_KEY` и др.) описана в
+[`docs/AUTODEPLOY.md`](AUTODEPLOY.md).
+
 
 ---
 
