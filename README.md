@@ -53,6 +53,7 @@ APScheduler, gspread (Google Sheets), aiohttp, pydantic-settings.
 
 ## Документация
 
+- **[SKILL.md](SKILL.md)** — накопленный опыт: чек-лист, решения и известные грабли.
 - **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)** — пошаговая инструкция по установке
   и настройке бота на VDS (сервер 213.109.107.112).
 - **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — внутреннее устройство, модули
