@@ -1,0 +1,185 @@
+import asyncio
+import logging
+from contextlib import asynccontextmanager, suppress
+from pathlib import Path
+
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from sqlalchemy.engine import make_url
+
+from shelter_bot.backup import backup_sqlite
+
+log = logging.getLogger(__name__)
+
+
+def sqlite_path(database_url: str) -> Path | None:
+    url = make_url(database_url)
+    if url.get_backend_name() == "sqlite" and url.database not in (None, ":memory:"):
+        return Path(url.database)
+    return None
+
+
+def build_scheduler(service, settings) -> AsyncIOScheduler:
+    scheduler = AsyncIOScheduler(timezone=settings.timezone)
+    scheduler.add_job(
+        service.schedule_maintenance,
+        "cron",
+        hour=3,
+        minute=0,
+        id="daily-maintenance",
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=3600,
+    )
+    source = sqlite_path(settings.database_url)
+    if source is not None:
+
+        async def daily_backup():
+            try:
+                await asyncio.to_thread(
+                    backup_sqlite, source, settings.backup_dir, settings.backup_keep_days
+                )
+                log.info("Резервная копия SQLite создана и проверена")
+            except Exception:
+                log.exception("Не удалось создать резервную копию SQLite")
+
+        scheduler.add_job(
+            daily_backup,
+            "cron",
+            hour=3,
+            minute=15,
+            id="daily-backup",
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=3600,
+        )
+    return scheduler
+
+
+@asynccontextmanager
+async def resources(settings):
+    from maxapi import Bot
+
+    from shelter_bot.bot import create_dispatcher
+    from shelter_bot.db import Database
+    from shelter_bot.integrations.sheets import SheetsSync
+    from shelter_bot.integrations.worker import IntegrationWorker
+    from shelter_bot.service import ShelterService
+
+    path = sqlite_path(settings.database_url)
+    if path:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    db = Database(settings.database_url)
+    bot = None
+    task = None
+    stop = asyncio.Event()
+    scheduler = None
+    try:
+        await db.initialize(settings.admin_id_list)
+        service = ShelterService(db)
+        bot = Bot(token=settings.max_bot_token.get_secret_value(), auto_check_subscriptions=False)
+        dp = create_dispatcher(bot, service, settings)
+        sheets = SheetsSync(
+            service, settings.google_credentials_json, settings.google_spreadsheet_id
+        )
+        worker = IntegrationWorker(service, sheets)
+        await service.schedule_maintenance()
+        task = asyncio.create_task(worker.run(stop), name="integration-worker")
+        scheduler = build_scheduler(service, settings)
+        scheduler.start()
+        if not settings.admin_id_list:
+            log.warning("ADMIN_IDS пуст. Узнайте свой MAX ID через /id и настройте администраторов")
+        if not sheets.configured:
+            log.warning(
+                "Google Sheets не подключён; задачи сохраняются для последующей синхронизации"
+            )
+        yield bot, dp, service
+    finally:
+        if scheduler and scheduler.running:
+            scheduler.shutdown(wait=False)
+        stop.set()
+        if task:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+        if bot:
+            await bot.close_session()
+        await db.close()
+
+
+async def check_max(settings) -> dict:
+    from maxapi import Bot
+
+    bot = Bot(token=settings.max_bot_token.get_secret_value())
+    try:
+        me = await asyncio.wait_for(bot.get_me(), timeout=25)
+        subscriptions = await asyncio.wait_for(bot.get_subscriptions(), timeout=25)
+        return {
+            "ok": True,
+            "max_user_id": me.user_id,
+            "username": me.username,
+            "name": me.first_name,
+            "webhook_count": len(subscriptions.subscriptions),
+        }
+    finally:
+        await bot.close_session()
+
+
+async def run(settings):
+    if not settings.max_bot_token.get_secret_value():
+        raise ValueError("Укажите MAX_BOT_TOKEN в .env")
+    if settings.mode == "polling":
+        async with resources(settings) as (bot, dp, _service):
+            subscriptions = await asyncio.wait_for(bot.get_subscriptions(), timeout=25)
+            if subscriptions.subscriptions:
+                raise RuntimeError(
+                    "У бота уже есть webhook-подписка. Polling не запущен; подписка сохранена."
+                )
+            log.info("MAX бот запущен в режиме разработки polling")
+            try:
+                await dp.start_polling(bot)
+            finally:
+                if dp.polling:
+                    await dp.stop_polling()
+                await dp.shutdown()
+    else:
+        from aiohttp import web
+        from maxapi.webhook.aiohttp import AiohttpMaxWebhook
+
+        async with resources(settings) as (bot, dp, _service):
+            adapter = AiohttpMaxWebhook(
+                dp=dp, bot=bot, secret=settings.webhook_secret.get_secret_value()
+            )
+            app = adapter.create_app(path=settings.webhook_path)
+
+            async def health(_request):
+                return web.json_response({"ok": True, "transport": "webhook"})
+
+            app.router.add_get("/healthz", health)
+            runner = web.AppRunner(app, access_log=None)
+            try:
+                await runner.setup()
+                await web.TCPSite(runner, settings.webhook_host, settings.webhook_port).start()
+                log.info("Webhook слушает %s:%d", settings.webhook_host, settings.webhook_port)
+                await asyncio.Event().wait()
+            finally:
+                await runner.cleanup()
+
+
+async def subscribe(settings):
+    from maxapi import Bot
+
+    if settings.mode != "webhook":
+        raise ValueError("Для подписки настройте MODE=webhook, URL и secret")
+    bot = Bot(token=settings.max_bot_token.get_secret_value())
+    try:
+        await asyncio.wait_for(
+            bot.subscribe_webhook(
+                url=settings.webhook_url,
+                secret=settings.webhook_secret.get_secret_value(),
+                update_types=["message_created", "message_callback", "bot_started"],
+            ),
+            timeout=25,
+        )
+        log.info("Webhook-подписка MAX создана")
+    finally:
+        await bot.close_session()

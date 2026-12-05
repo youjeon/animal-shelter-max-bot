@@ -23,24 +23,50 @@
 
 ## Технологии
 
-Python 3.10+, `maxapi` (SDK MAX), SQLAlchemy 2.0 (async) + SQLite,
+Python 3.11+, `maxapi` (SDK MAX), SQLAlchemy 2.0 (async) + SQLite,
 APScheduler, gspread (Google Sheets), aiohttp, pydantic-settings.
 
-## Структура
+## Структура репозитория
 
-- `shelter_bot/` — пакет с исходным кодом: `bot.py`, `service.py`, `db.py`,
-  `config.py`, `main.py`, `runtime.py`, `models.py` и др.
-- `shelter_bot/integrations/` — интеграция с Google Sheets и фоновый воркер
-  очереди задач.
-- `deploy/` — готовые файлы развёртывания (systemd-юнит и конфиг nginx).
-- `requirements.txt` — зависимости.
-- `.env.example` — образец конфигурации.
+```text
+.
+├── shelter_bot/          # исходный код (пакет)
+│   ├── bot.py            #   обработчики, клавиатуры, транспорт (MAX)
+│   ├── service.py        #   доменная логика
+│   ├── db.py, models.py  #   доступ к данным (SQLAlchemy 2.0, async)
+│   ├── config.py         #   настройки из .env
+│   ├── main.py           #   CLI-точка входа
+│   ├── runtime.py        #   оркестрация: polling/webhook, планировщик
+│   ├── photo_storage.py  #   обработка фотографий
+│   ├── logging_setup.py  #   логирование с маскированием секретов
+│   ├── backup.py         #   резервное копирование SQLite
+│   └── integrations/     #   Google Sheets и фоновый воркер очереди задач
+├── docs/                 # документация (установка, архитектура)
+├── tests/                # тесты (pytest)
+├── deploy/               # systemd-юнит и конфиг nginx
+├── scripts/              # вспомогательные скрипты
+├── .github/workflows/    # CI (запуск тестов)
+├── requirements.txt      # основные зависимости
+├── requirements-dev.txt  # зависимости для разработки и тестов
+└── .env.example          # образец конфигурации
+```
 
 ## Документация
 
-- **[DEPLOYMENT.md](DEPLOYMENT.md)** — пошаговая инструкция по установке и
-  настройке бота на VDS (сервер 213.109.107.112).
+- **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)** — пошаговая инструкция по установке
+  и настройке бота на VDS (сервер 213.109.107.112).
+- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — внутреннее устройство, модули
+  и поток данных.
 - **[.env.example](.env.example)** — описание всех переменных окружения.
+
+## Тестирование
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
+
+Подробнее о структуре кода — в [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ## Быстрый старт (локально)
 

@@ -17,6 +17,15 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 
+# Артефакты тестов
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Сборка и распространение
+dist/
+build/
+
 # IDE
 .idea/
 .vscode/
