@@ -1,0 +1,22 @@
+# Виртуальное окружение
+.venv/
+venv/
+
+# Конфигурация и секреты
+.env
+google-credentials.json
+*.json.credentials
+
+# Данные времени выполнения
+data/
+logs/
+backups/
+
+# Кэш Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# IDE
+.idea/
+.vscode/

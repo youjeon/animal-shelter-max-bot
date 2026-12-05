@@ -1,0 +1,23 @@
+# SDK мессенджера MAX (Bot, Dispatcher, polling/webhook)
+maxapi>=0.9.1
+
+# HTTP-клиент (используется напрямую в bot.py и runtime.py, webhook aiohttp)
+aiohttp>=3.9
+
+# Конфигурация из .env (pydantic v2 + pydantic-settings)
+pydantic>=2.7
+pydantic-settings>=2.2
+
+# ORM + асинхронный драйвер SQLite
+SQLAlchemy>=2.0
+aiosqlite>=0.19
+
+# Планировщик (ежедневное обслуживание и резервное копирование)
+APScheduler>=3.10,<4
+
+# Google Sheets (интеграция таблиц)
+gspread>=6.0
+google-auth>=2.0
+
+# Обработка фотографий собак (JPEG/PNG/WebP)
+Pillow>=10.0

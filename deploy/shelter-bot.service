@@ -1,0 +1,38 @@
+# systemd-юнит для запуска бота.
+# Скопируйте в /etc/systemd/system/shelter-bot.service,
+# затем:  sudo systemctl daemon-reload
+#         sudo systemctl enable --now shelter-bot
+#
+# Пути ниже считают, что проект развёрнут в /opt/shelter_bot,
+# а виртуальное окружение — в /opt/shelter_bot/.venv.
+
+[Unit]
+Description=Animal Shelter MAX Bot (волонтёрский выгул собак)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Рабочий каталог проекта (здесь лежат data/, logs/, backups/, .env).
+WorkingDirectory=/opt/shelter_bot
+# Команда запуска: python -m shelter_bot run
+# В каталоге проекта должна лежать папка «shelter_bot» с исходниками
+# (или проект склонирован так, что точка входа — пакет shelter_bot).
+ExecStart=/opt/shelter_bot/.venv/bin/python -m shelter_bot run
+# Перезапуск при сбое с паузой 5 секунд.
+Restart=on-failure
+RestartSec=5
+# Запуск от выделенного непривилегированного пользователя.
+User=shelterbot
+Group=shelterbot
+# Настройки безопасности.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/shelter_bot
+# Логи пишутся в журнал systemd (journalctl -u shelter-bot).
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
