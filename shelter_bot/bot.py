@@ -474,6 +474,7 @@ class BotController:
                 rows.append([("В архив", f"archive:{dog_id}")])
             rows += [
                 [("Загрузить / заменить фото", f"photo:{dog_id}")],
+                [("Обновить из VK-альбома", f"vk_refresh:{dog_id}")],
                 [("Список собак", "dogs:0")],
             ]
             return await self._card(uid, dog, rows)
@@ -577,6 +578,13 @@ class BotController:
                 )
             self.inputs[uid] = {"kind": "photo", "dog_id": dog_id}
             return self._photo_prompt(dog_id)
+        if action == "vk_refresh" and len(parts) == 2:
+            dog_id = self._id(parts[1])
+            await self.service.request_photos(uid, dog_id=dog_id)
+            return View(
+                "Обновление фото из VK-альбома поставлено в очередь.",
+                [[("Карточка", f"manage:{dog_id}")], [("Админ-меню", "admin")]],
+            )
         if parts == ["sync"]:
             await self.service.request_sync(uid)
             return View(
@@ -725,7 +733,9 @@ class MAXTransport:
             )
         attachments = [keyboard.as_markup()] if view.buttons else []
         if view.photo_content:
-            extension = "png" if view.photo_mime == "image/png" else "jpg"
+            extension = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}.get(
+                view.photo_mime, "jpg"
+            )
             photo = InputMediaBuffer(
                 view.photo_content, filename=f"dog.{extension}", type=UploadType.IMAGE
             )

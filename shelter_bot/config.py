@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     booking_horizon_days: int = Field(default=60, ge=1, le=365)
     google_credentials_json: str = ""
     google_spreadsheet_id: str = ""
+    vk_access_token: SecretStr = SecretStr("")
+    vk_group_id: str = ""
     webhook_url: str = ""
     webhook_secret: SecretStr = SecretStr("")
     webhook_path: str = "/webhook"
@@ -30,6 +32,10 @@ class Settings(BaseSettings):
     @property
     def admin_id_list(self) -> tuple[int, ...]:
         return tuple(int(item.strip()) for item in self.admin_ids.split(",") if item.strip())
+
+    @property
+    def vk_enabled(self) -> bool:
+        return bool(self.vk_access_token.get_secret_value() and str(self.vk_group_id).strip())
 
     @model_validator(mode="after")
     def validate_runtime(self):

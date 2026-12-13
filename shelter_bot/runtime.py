@@ -30,6 +30,25 @@ def build_scheduler(service, settings) -> AsyncIOScheduler:
         coalesce=True,
         misfire_grace_time=3600,
     )
+    if service.vk is not None:
+
+        async def daily_photo_refresh():
+            try:
+                updated = await service.refresh_photos()
+                log.info("Кэш фото VK обновлён для %d собак", updated)
+            except Exception:
+                log.exception("Не удалось обновить кэш фото VK")
+
+        scheduler.add_job(
+            daily_photo_refresh,
+            "cron",
+            hour=3,
+            minute=30,
+            id="daily-photo-refresh",
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=3600,
+        )
     source = sqlite_path(settings.database_url)
     if source is not None:
 
@@ -62,6 +81,7 @@ async def resources(settings):
     from shelter_bot.bot import create_dispatcher
     from shelter_bot.db import Database
     from shelter_bot.integrations.sheets import SheetsSync
+    from shelter_bot.integrations.vk import VkPhotoClient
     from shelter_bot.integrations.worker import IntegrationWorker
     from shelter_bot.service import ShelterService
 
@@ -75,7 +95,12 @@ async def resources(settings):
     scheduler = None
     try:
         await db.initialize(settings.admin_id_list)
-        service = ShelterService(db)
+        vk = None
+        if settings.vk_enabled:
+            vk = VkPhotoClient(
+                settings.vk_access_token.get_secret_value(), settings.vk_group_id
+            )
+        service = ShelterService(db, vk=vk)
         bot = Bot(token=settings.max_bot_token.get_secret_value(), auto_check_subscriptions=False)
         dp = create_dispatcher(bot, service, settings)
         sheets = SheetsSync(

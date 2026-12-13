@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -6,8 +7,13 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 
+from shelter_bot.integrations.vk import VkError, download_vk_photo
 from shelter_bot.models import Admin, Booking, Dog, Outbox, Volunteer
 from shelter_bot.photo_storage import PhotoValidationError, prepare_photo
+
+log = logging.getLogger(__name__)
+
+PHOTO_CACHE_TTL = timedelta(hours=24)
 
 
 class DomainError(Exception):
@@ -62,8 +68,9 @@ def _identity(value):
 
 
 class ShelterService:
-    def __init__(self, db):
+    def __init__(self, db, vk=None):
         self.db = db
+        self.vk = vk
 
     async def _actor(self, session, user_id, admin=False, lock=False):
         _identity(user_id)
@@ -447,13 +454,77 @@ class ShelterService:
             self._enqueue(session)
 
     async def request_photos(self, admin_id, dog_id=None):
-        async with self.db.sessions() as session:
-            await self._actor(session, admin_id, admin=True)
+        async with self.db.transaction() as session:
+            await self._actor(session, admin_id, admin=True, lock=True)
             if dog_id is not None:
                 await self._dog(session, dog_id)
-            raise DomainError(
-                "Фото из VK отключены. Загрузите фотографию через MAX в карточке собаки."
-            )
+            self._enqueue(session, kind="photos", payload={"dog_id": dog_id} if dog_id is not None else {})
+
+    async def refresh_photos(self, dog_id=None) -> int:
+        if self.vk is None:
+            return 0
+        async with self.db.sessions() as session:
+            query = select(Dog).where(Dog.status == "ACTIVE")
+            if dog_id is not None:
+                query = query.where(Dog.id == dog_id)
+            dogs = [d for d in await session.scalars(query)]
+        updated = 0
+        for dog in dogs:
+            try:
+                if await self._resolve_photo_url(dog.id):
+                    updated += 1
+            except VkError:
+                log.warning("Не удалось обновить фото VK для собаки %s", dog.id)
+            await asyncio.sleep(0.35)  # уважение к лимиту VK (~3 запроса/сек)
+        return updated
+
+    def _photo_cache_fresh(self, dog) -> bool:
+        if not dog.photo_url or dog.photo_cached_at is None:
+            return False
+        cached = dog.photo_cached_at
+        if cached.tzinfo is None:
+            cached = cached.replace(tzinfo=UTC)
+        return datetime.now(UTC) - cached.astimezone(UTC) < PHOTO_CACHE_TTL
+
+    async def _resolve_photo_url(self, dog_id) -> str | None:
+        vk = self.vk
+        if vk is None:
+            return None
+        async with self.db.sessions() as session:
+            dog = await session.get(Dog, dog_id)
+            if dog is None:
+                return None
+            if self._photo_cache_fresh(dog):
+                return dog.photo_url
+            album_id = dog.vk_album_id
+            name = dog.name
+        if album_id is None:
+            album_id = await vk.find_album_id(name)
+            if album_id is None:
+                return None
+        url = await vk.latest_photo_url(album_id)
+        if url is None:
+            return None
+        async with self.db.transaction() as session:
+            dog = await session.get(Dog, dog_id)
+            if dog is None:
+                return None
+            if self._photo_cache_fresh(dog):
+                return dog.photo_url
+            dog.vk_album_id = album_id
+            dog.photo_url = url
+            dog.photo_cached_at = datetime.now(UTC)
+        return url
+
+    async def _stored_photo(self, dog_id):
+        async with self.db.sessions() as session:
+            dog = await session.get(Dog, dog_id)
+            if dog is None or dog.photo_mime is None:
+                return None
+            content = await session.scalar(select(Dog.photo_data).where(Dog.id == dog_id))
+            if content is None:
+                return None
+            return content, dog.photo_mime
 
     async def snapshot(self):
         async with self.db.sessions() as session:
@@ -473,21 +544,24 @@ class ShelterService:
                 ],
             }
 
-    async def update_photo(
-        self, dog_id, url, album_id, cached_at, *, expected_name=None, expected_group=None
-    ):
-        raise DomainError("Обновление из VK отключено. Загрузите фотографию через MAX.")
-
     async def get_dog_photo(self, user_id, dog_id):
         async with self.db.sessions() as session:
             _, admin = await self._actor(session, user_id)
             dog = await self._dog(session, dog_id)
             if dog.status != "ACTIVE" and not admin:
                 raise DomainError("Собака находится в архиве.")
-            content = await session.scalar(select(Dog.photo_data).where(Dog.id == dog_id))
-            if content is None or dog.photo_mime is None:
-                return None
-            return content, dog.photo_mime
+        if self.vk is not None:
+            try:
+                url = await self._resolve_photo_url(dog_id)
+            except VkError as exc:
+                log.warning("Не удалось получить фото собаки %s из VK: %s", dog_id, type(exc).__name__)
+                url = None
+            if url:
+                try:
+                    return await download_vk_photo(url)
+                except VkError as exc:
+                    raise DomainError("Не удалось загрузить фото собаки из VK.") from exc
+        return await self._stored_photo(dog_id)
 
     async def set_dog_photo(self, admin_id, dog_id, content):
         async with self.db.sessions() as session:

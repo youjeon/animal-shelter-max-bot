@@ -20,7 +20,12 @@ class IntegrationWorker:
                         if self.sheets is None or not self.sheets.configured:
                             raise RuntimeError("Google Sheets не подключён")
                         await self.sheets.sync()
-                    elif kind != "photos":
+                    elif kind == "photos":
+                        if self.service.vk is None:
+                            raise RuntimeError("VK не подключён")
+                        dog_id = (job.get("payload") or {}).get("dog_id")
+                        await self.service.refresh_photos(dog_id=dog_id)
+                    else:
                         raise ValueError("Неизвестный вид задачи интеграции")
                 except Exception as exc:
                     if kind == "sheets" and (self.sheets is None or not self.sheets.configured):

@@ -21,6 +21,7 @@ def configure_logging(settings):
         secrets=(
             settings.max_bot_token.get_secret_value(),
             settings.webhook_secret.get_secret_value(),
+            settings.vk_access_token.get_secret_value(),
         ),
     )
     console = logging.StreamHandler()

@@ -1,9 +1,9 @@
 from contextlib import asynccontextmanager
 
-from sqlalchemy import event, inspect, select, text, update
+from sqlalchemy import event, inspect, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from shelter_bot.models import Admin, Base, Outbox
+from shelter_bot.models import Admin, Base
 
 
 class Database:
@@ -44,11 +44,6 @@ class Database:
                         await connection.execute(
                             text(f"ALTER TABLE {table} ADD COLUMN {column} {sql_type}")
                         )
-            await connection.execute(
-                update(Outbox)
-                .where(Outbox.kind == "photos", Outbox.status == "PENDING")
-                .values(status="DONE", last_error="VK отключён; фото загружаются через MAX.")
-            )
         async with self.transaction() as session:
             for user_id in admin_ids:
                 if not await session.scalar(select(Admin).where(Admin.max_user_id == user_id)):
