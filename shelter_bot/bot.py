@@ -474,9 +474,10 @@ class BotController:
                 rows.append([("В архив", f"archive:{dog_id}")])
             rows += [
                 [("Загрузить / заменить фото", f"photo:{dog_id}")],
-                [("Обновить из VK-альбома", f"vk_refresh:{dog_id}")],
-                [("Список собак", "dogs:0")],
             ]
+            if self.settings.vk_enabled:
+                rows.append([("Обновить из VK-альбома", f"vk_refresh:{dog_id}")])
+            rows.append([("Список собак", "dogs:0")])
             return await self._card(uid, dog, rows)
         if action == "edit" and len(parts) == 3:
             dog_id = self._id(parts[1])
