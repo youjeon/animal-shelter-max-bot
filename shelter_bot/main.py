@@ -106,6 +106,11 @@ def cli():
         default=None,
         help="CSV-файл для команды import-dogs (по умолчанию seed/dogs.csv)",
     )
+    parser.add_argument(
+        "--update",
+        action="store_true",
+        help="Обновлять данные существующих собак из CSV (для import-dogs)",
+    )
     args = parser.parse_args()
     try:
         settings = Settings()
@@ -124,7 +129,7 @@ def cli():
         elif args.command == "subscribe-webhook":
             asyncio.run(runtime.subscribe(settings))
         elif args.command == "import-dogs":
-            asyncio.run(runtime.import_dogs(settings, args.import_file or "seed/dogs.csv"))
+            asyncio.run(runtime.import_dogs(settings, args.import_file or "seed/dogs.csv", update=args.update))
         elif args.command == "backup":
             from shelter_bot.backup import backup_sqlite
 

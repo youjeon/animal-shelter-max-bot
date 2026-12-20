@@ -508,7 +508,8 @@ python -m shelter_bot check           # офлайн-проверка БД и к
 python -m shelter_bot check-max       # проверка токена и подписок MAX (сеть)
 python -m shelter_bot subscribe-webhook  # регистрация webhook
 python -m shelter_bot backup          # ручная резервная копия SQLite
-python -m shelter_bot import-dogs seed/dogs.csv  # первичный импорт собак из CSV
+python -m shelter_bot import-dogs seed/dogs.csv            # импорт собак (пропуск существующих)
+python -m shelter_bot import-dogs seed/dogs.csv --update   # синхронизация данных с CSV
 ```
 
 

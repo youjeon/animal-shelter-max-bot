@@ -210,8 +210,8 @@ async def subscribe(settings):
         await bot.close_session()
 
 
-async def import_dogs(settings, csv_path: str = "seed/dogs.csv") -> None:
-    """Импортирует собак из CSV-справочника в таблицу dogs, пропуская существующих."""
+async def import_dogs(settings, csv_path: str = "seed/dogs.csv", update: bool = False) -> None:
+    """Импортирует собак из CSV; при update=True обновляет существующих."""
     import csv
     import json
 
@@ -228,6 +228,7 @@ async def import_dogs(settings, csv_path: str = "seed/dogs.csv") -> None:
     try:
         await db.initialize(settings.admin_id_list)
         created = 0
+        updated = 0
         skipped = 0
         async with db.transaction() as session:
             with path.open(encoding="utf-8", newline="") as handle:
@@ -240,8 +241,22 @@ async def import_dogs(settings, csv_path: str = "seed/dogs.csv") -> None:
                     if not name or not sector or not enclosure:
                         skipped += 1
                         continue
-                    if await session.scalar(select(Dog).where(Dog.name == name)):
-                        skipped += 1
+                    existing = await session.scalar(select(Dog).where(Dog.name == name))
+                    if existing is not None:
+                        if not update:
+                            skipped += 1
+                            continue
+                        if (
+                            existing.sector != sector
+                            or existing.enclosure != enclosure
+                            or (existing.location_note or "") != note
+                        ):
+                            existing.sector = sector
+                            existing.enclosure = enclosure
+                            existing.location_note = note
+                            updated += 1
+                        else:
+                            skipped += 1
                         continue
                     session.add(
                         Dog(
@@ -252,6 +267,11 @@ async def import_dogs(settings, csv_path: str = "seed/dogs.csv") -> None:
                         )
                     )
                     created += 1
-        print(json.dumps({"created": created, "skipped_existing_or_incomplete": skipped}, ensure_ascii=False))
+        print(
+            json.dumps(
+                {"created": created, "updated": updated, "skipped": skipped},
+                ensure_ascii=False,
+            )
+        )
     finally:
         await db.close()
