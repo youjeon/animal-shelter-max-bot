@@ -99,7 +99,21 @@
 - **Безопасность:** скачивание разрешено только с доверенных хостов VK
   (`*.userapi.com`, `vk.com`, `vk.me`, `vkuser.net`) и с защитой от SSRF.
 
-## 9. Связанные документы
+## 9. Импорт собак из справочника (xlsx → CSV)
+
+Первичное наполнение и синхронизация таблицы `dogs`:
+
+1. Локально сконвертировать xlsx в CSV: `python scripts/gen_dogs_csv.py <файл.xlsx>`
+   (запишет `seed/dogs.csv`). Маппинг: Кличка → `name`, «Приют · Сектор» → `sector`,
+   Вольер → `enclosure`, Примечание → `location_note`; дубли имён дедуплицируются.
+2. Закоммитить и запушить `seed/dogs.csv`.
+3. На сервере:
+   - `python -m shelter_bot import-dogs seed/dogs.csv` — добавить новых;
+   - `python -m shelter_bot import-dogs seed/dogs.csv --update` — синхронизировать
+     поля `sector`/`enclosure`/`location_note` существующих (фото, статус и даты
+     прогулок не трогает).
+
+## 10. Связанные документы
 
 - [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) — полная инструкция установки.
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — устройство и поток данных.
