@@ -208,3 +208,50 @@ async def subscribe(settings):
         log.info("Webhook-подписка MAX создана")
     finally:
         await bot.close_session()
+
+
+async def import_dogs(settings, csv_path: str = "seed/dogs.csv") -> None:
+    """Импортирует собак из CSV-справочника в таблицу dogs, пропуская существующих."""
+    import csv
+    import json
+
+    from sqlalchemy import select
+
+    from shelter_bot.db import Database
+    from shelter_bot.models import Dog
+
+    path = Path(csv_path)
+    if not path.is_file():
+        raise ValueError(f"CSV-файл не найден: {csv_path}")
+
+    db = Database(settings.database_url)
+    try:
+        await db.initialize(settings.admin_id_list)
+        created = 0
+        skipped = 0
+        async with db.transaction() as session:
+            with path.open(encoding="utf-8", newline="") as handle:
+                reader = csv.DictReader(handle)
+                for row in reader:
+                    name = (row.get("name") or "").strip()
+                    sector = (row.get("sector") or "").strip()
+                    enclosure = (row.get("enclosure") or "").strip()
+                    note = (row.get("location_note") or "").strip()
+                    if not name or not sector or not enclosure:
+                        skipped += 1
+                        continue
+                    if await session.scalar(select(Dog).where(Dog.name == name)):
+                        skipped += 1
+                        continue
+                    session.add(
+                        Dog(
+                            name=name,
+                            sector=sector,
+                            enclosure=enclosure,
+                            location_note=note,
+                        )
+                    )
+                    created += 1
+        print(json.dumps({"created": created, "skipped_existing_or_incomplete": skipped}, ensure_ascii=False))
+    finally:
+        await db.close()
