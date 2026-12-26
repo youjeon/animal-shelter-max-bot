@@ -9,12 +9,13 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 
 from shelter_bot.integrations.vk import VkError, download_vk_photo
-from shelter_bot.models import Admin, Booking, Dog, Outbox, Volunteer
-from shelter_bot.photo_storage import PhotoValidationError, prepare_photo
+from shelter_bot.models import Admin, Booking, Dog, Outbox, Scheme, Volunteer
+from shelter_bot.photo_storage import PhotoValidationError, prepare_photo, prepare_scheme
 
 log = logging.getLogger(__name__)
 
 PHOTO_CACHE_TTL = timedelta(hours=24)
+SCHEME_KEYS = ("new", "old")
 
 
 class DomainError(Exception):
@@ -231,6 +232,28 @@ class ShelterService:
             if dog.status != "ACTIVE" and not admin:
                 raise DomainError("Собака находится в архиве.")
             return _record(dog)
+
+    async def dogs_overview(self, user_id, today=None):
+        """Возвращает (список активных собак, множество занятых сегодня/завтра)."""
+        today = _date(today) if today is not None else _today()
+        tomorrow = today + timedelta(days=1)
+        async with self.db.sessions() as session:
+            await self._actor(session, user_id)
+            dogs = [
+                _record(d)
+                for d in await session.scalars(
+                    select(Dog).where(Dog.status == "ACTIVE").order_by(Dog.id)
+                )
+            ]
+            near = set(
+                await session.scalars(
+                    select(Booking.dog_id).where(
+                        Booking.status == "BOOKED",
+                        Booking.walk_date.in_((today, tomorrow)),
+                    )
+                )
+            )
+        return dogs, near
 
     async def book(self, user_id, dog_id, walk_date):
         walk_date = _date(walk_date)
@@ -660,6 +683,48 @@ class ShelterService:
             dog.photo_updated_at = datetime.now(UTC)
             self._enqueue(session)
             return _record(dog)
+
+    async def schemes(self):
+        """Возвращает словарь загруженных схем {key: record}."""
+        async with self.db.sessions() as session:
+            result = {}
+            for scheme in await session.scalars(select(Scheme).order_by(Scheme.key)):
+                if scheme.photo_mime is not None:
+                    result[scheme.key] = _record(scheme)
+            return result
+
+    async def get_scheme_photo(self, key):
+        """Возвращает (bytes, mime) схемы либо None."""
+        if key not in SCHEME_KEYS:
+            raise DomainError("Неизвестный тип схемы.")
+        async with self.db.sessions() as session:
+            scheme = await session.get(Scheme, key)
+            if scheme is None or scheme.photo_mime is None:
+                return None
+            content = await session.scalar(select(Scheme.photo_data).where(Scheme.key == key))
+            if content is None:
+                return None
+            return content, scheme.photo_mime
+
+    async def set_scheme(self, admin_id, key, content):
+        if key not in SCHEME_KEYS:
+            raise DomainError("Неизвестный тип схемы.")
+        try:
+            normalized, mime = await asyncio.to_thread(prepare_scheme, content)
+        except PhotoValidationError as exc:
+            raise DomainError(str(exc)) from exc
+        async with self.db.transaction() as session:
+            await self._actor(session, admin_id, admin=True, lock=True)
+            scheme = await session.get(Scheme, key, with_for_update=True)
+            if scheme is None:
+                scheme = Scheme(key=key)
+                session.add(scheme)
+                await session.flush()
+            scheme.photo_data = normalized
+            scheme.photo_mime = mime
+            scheme.updated_at = datetime.now(UTC)
+            self._enqueue(session)
+        return {"key": key, "photo_mime": mime}
 
     async def pending_jobs(self, limit=10):
         async with self.db.sessions() as session:

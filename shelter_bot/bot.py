@@ -23,11 +23,22 @@ from maxapi.types.attachments.image import Image
 from maxapi.types.input_media import InputMediaBuffer
 from maxapi.utils.inline_keyboard import InlineKeyboardBuilder
 
-from shelter_bot.service import DomainError
+from shelter_bot.dog_menu import (
+    distinct_enclosures,
+    distinct_sections,
+    distinct_shelters,
+    is_stale,
+    location_key,
+    marks,
+    matches_location,
+    name_key,
+)
+from shelter_bot.service import DomainError, SCHEME_KEYS
 
 logger = logging.getLogger(__name__)
 Button = tuple[str, str]
 PAGE_SIZE = 8
+SCHEME_TITLES = {"new": "Новый приют", "old": "Старый приют"}
 PHOTO_MAX_BYTES = 10 * 1024 * 1024
 PHOTO_HOST_SUFFIXES = ("max.ru", "oneme.ru", "mycdn.me")
 
@@ -134,6 +145,7 @@ class BotController:
             lambda: datetime.now(ZoneInfo(getattr(settings, "timezone", "Europe/Moscow"))).date()
         )
         self.inputs: dict[int, dict] = {}
+        self.dogs_menu: dict[int, dict] = {}
         self.photo_loader = photo_loader or download_max_photo
 
     @staticmethod
@@ -177,6 +189,7 @@ class BotController:
 
     def _home(self, profile: dict) -> View:
         rows = [
+            [("Собаки", "doglist")],
             [("Записаться на выгул", "/walk")],
             [("Мои записи", "/my_walks"), ("Подтвердить выгул", "/confirm")],
             [("Настройки", "/settings"), ("Помощь", "/help")],
@@ -202,6 +215,8 @@ class BotController:
                 state = self.inputs.get(user_id)
                 if state is None or state.get("kind") == "photo":
                     return await self._receive_photo(user_id, attachments)
+                if state.get("kind") == "scheme":
+                    return await self._receive_scheme(user_id, attachments)
             if profile is None:
                 self.inputs[user_id] = {"kind": "register"}
                 if command.startswith("/") or not text:
@@ -218,6 +233,10 @@ class BotController:
                     return self._photo_prompt(
                         self.inputs[user_id]["dog_id"],
                         "Пришлите одно фото как изображение, а не ссылку или файл.",
+                    )
+                if self.inputs[user_id]["kind"] == "scheme":
+                    return self._scheme_prompt(
+                        user_id, "Пришлите одну схему как изображение, а не ссылку или файл."
                     )
                 return await self._input(user_id, text)
             return self._back("Не понял сообщение. Выберите действие в меню или отправьте /help.")
@@ -273,6 +292,7 @@ class BotController:
                 [("Собаки", "dogs:0"), ("Добавить собаку", "add")],
                 [("Волонтёры", "volunteers:0")],
                 [("Загрузить фото собак", "photo_list:0")],
+                [("Схема приюта", "scheme_admin")],
                 [("Отчёт за месяц", "report")],
                 [("Синхронизация таблицы", "sync")],
                 [("Главное меню", "home")],
@@ -301,6 +321,47 @@ class BotController:
             if payload == "custom_date":
                 self.inputs[user_id] = {"kind": "date"}
                 return self._back("Напишите дату в формате ДД.ММ.ГГГГ. /cancel — отменить ввод.")
+            if payload == "doglist":
+                return await self._dogs_menu(user_id)
+            if payload == "dogscheme":
+                return await self._scheme_view(user_id)
+            if payload.startswith("dogscheme:"):
+                return await self._scheme_card(user_id, payload.split(":", 1)[1])
+            if payload.startswith("dogcard:"):
+                dog_id = self._id(payload.split(":", 1)[1])
+                dog = await self.service.dog(user_id, dog_id)
+                return await self._card(
+                    user_id,
+                    dog,
+                    [
+                        [("Записаться на выгул", "/walk")],
+                        [("К списку собак", "doglist")],
+                    ],
+                )
+            if payload in {"dogsort:name", "dogsort:location"}:
+                state = self.dogs_menu.setdefault(user_id, self._default_dogs_state())
+                state["sort"] = payload.split(":", 1)[1]
+                state["page"] = 0
+                return await self._dogs_menu(user_id)
+            if payload in {"dogfilt:all", "dogfilt:stale", "dogfilt:location"}:
+                state = self.dogs_menu.setdefault(user_id, self._default_dogs_state())
+                state["filter"] = payload.split(":", 1)[1]
+                state["shelter"] = state["section"] = state["enclosure"] = None
+                state["page"] = 0
+                return await self._dogs_menu(user_id)
+            if payload.startswith("dogpage:"):
+                state = self.dogs_menu.setdefault(user_id, self._default_dogs_state())
+                state["page"] = self._page(payload.split(":", 1)[1])
+                return await self._dogs_menu(user_id)
+            if payload.startswith("dogloc:"):
+                _, level, index = payload.split(":")
+                await self._set_location(user_id, level, int(index))
+                return await self._dogs_menu(user_id)
+            if payload == "dogclear":
+                state = self.dogs_menu.setdefault(user_id, self._default_dogs_state())
+                state["shelter"] = state["section"] = state["enclosure"] = None
+                state["page"] = 0
+                return await self._dogs_menu(user_id)
             parts = payload.split(":")
             action = parts[0]
             if action == "date" and len(parts) == 3:
@@ -663,6 +724,19 @@ class BotController:
         if action == "report" and len(parts) == 2:
             month = date.fromisoformat(parts[1]).replace(day=1)
             return await self._report(uid, month)
+        if parts == ["scheme_admin"]:
+            return self._scheme_admin()
+        if action == "scheme_manage" and len(parts) == 2:
+            key = parts[1]
+            if key not in SCHEME_KEYS:
+                raise ValueError
+            return await self._scheme_manage(uid, key)
+        if action == "scheme_upload" and len(parts) == 2:
+            key = parts[1]
+            if key not in SCHEME_KEYS:
+                raise ValueError
+            self.inputs[uid] = {"kind": "scheme", "scheme_key": key}
+            return self._scheme_prompt(uid)
         raise ValueError
 
     async def _report(self, uid: int, month: date) -> View:
@@ -781,6 +855,278 @@ class BotController:
             [
                 [("Карточка собаки", f"manage:{dog_id}")],
                 [("Загрузить другое фото", f"photo:{dog_id}")],
+                [("Админ-меню", "admin")],
+            ],
+        )
+
+
+    @staticmethod
+    def _default_dogs_state() -> dict:
+        return {
+            "sort": "location",
+            "filter": "all",
+            "shelter": None,
+            "section": None,
+            "enclosure": None,
+            "page": 0,
+        }
+
+    @staticmethod
+    def _chunk(buttons: list[Button], size: int = 7) -> list[list[Button]]:
+        return [buttons[i : i + size] for i in range(0, len(buttons), size)]
+
+    async def _set_location(self, uid: int, level: str, index: int) -> None:
+        dogs, _ = await self.service.dogs_overview(uid, self.today())
+        state = self.dogs_menu.setdefault(uid, self._default_dogs_state())
+        if level == "shelter":
+            options = distinct_shelters(dogs)
+            if not 0 <= index < len(options):
+                raise ValueError
+            state["shelter"] = options[index]
+            state["section"] = state["enclosure"] = None
+        elif level == "sector":
+            options = distinct_sections(dogs, state["shelter"])
+            if not options or not any(options) or not 0 <= index < len(options):
+                raise ValueError
+            state["section"] = options[index]
+            state["enclosure"] = None
+        elif level == "enclosure":
+            options = distinct_enclosures(dogs, state["shelter"], state["section"])
+            if not 0 <= index < len(options):
+                raise ValueError
+            state["enclosure"] = options[index]
+        else:
+            raise ValueError
+        state["page"] = 0
+
+
+    async def _dogs_menu(self, uid: int) -> View:
+        state = self.dogs_menu.setdefault(uid, self._default_dogs_state())
+        today = self.today()
+        all_dogs, near = await self.service.dogs_overview(uid, today)
+
+        filter_mode = state["filter"]
+        shelter = state["shelter"]
+        section = state["section"]
+        enclosure = state["enclosure"]
+
+        if filter_mode == "stale":
+            dogs = [d for d in all_dogs if is_stale(d, today)]
+        elif filter_mode == "location":
+            dogs = [d for d in all_dogs if matches_location(d, shelter, section, enclosure)]
+        else:
+            dogs = list(all_dogs)
+
+        sort_key = name_key if state["sort"] == "name" else location_key
+        dogs = sorted(dogs, key=sort_key)
+
+        filter_label = {
+            "all": "Все",
+            "stale": "Требуют прогулки",
+            "location": "По расположению",
+        }[filter_mode]
+        sort_label = "по алфавиту" if state["sort"] == "name" else "по расположению"
+        lines = [
+            "Собаки приюта",
+            f"Фильтр: {filter_label} · Сортировка: {sort_label}",
+            "🔵 — занята сегодня/завтра · 🟡 — не гуляла более 2 недель",
+        ]
+
+        rows: list[list[Button]] = [
+            [
+                (f"{'✓ ' if filter_mode == m else ''}{label}", f"dogfilt:{m}")
+                for m, label in (
+                    ("all", "Все"),
+                    ("stale", "Требуют прогулки"),
+                    ("location", "По расположению"),
+                )
+            ],
+            [
+                (f"{'✓ ' if state['sort'] == m else ''}{label}", f"dogsort:{m}")
+                for m, label in (("name", "По алфавиту"), ("location", "По расположению"))
+            ],
+        ]
+
+        schemes = await self.service.schemes()
+        if schemes:
+            rows.append([("📐 Схема приюта", "dogscheme")])
+
+        picking_location = False
+        if filter_mode == "location":
+            if shelter is None:
+                shelter_options = distinct_shelters(all_dogs)
+                lines.append("Выберите приют:")
+                if shelter_options:
+                    picking_location = True
+                    rows.append(
+                        [
+                            (f"🏠 {s}", f"dogloc:shelter:{i}")
+                            for i, s in enumerate(shelter_options)
+                        ]
+                    )
+                else:
+                    lines.append("Нет данных о приютах.")
+            else:
+                sections = distinct_sections(all_dogs, shelter)
+                has_sections = bool(sections) and any(sections)
+                if has_sections and section is None:
+                    picking_location = True
+                    lines.append(f"Приют: {shelter}. Выберите сектор:")
+                    rows.extend(
+                        self._chunk(
+                            [(s or "—", f"dogloc:sector:{i}") for i, s in enumerate(sections)],
+                            7,
+                        )
+                    )
+                else:
+                    enclosures = distinct_enclosures(all_dogs, shelter, section)
+                    if enclosure is None and enclosures:
+                        picking_location = True
+                        label = f"Приют: {shelter}"
+                        if section:
+                            label += f" · Сектор: {section}"
+                        label += ". Выберите вольер:"
+                        lines.append(label)
+                        rows.extend(
+                            self._chunk(
+                                [
+                                    (e or "—", f"dogloc:enclosure:{i}")
+                                    for i, e in enumerate(enclosures)
+                                ],
+                                7,
+                            )
+                        )
+            if shelter is not None:
+                rows.append([("Сбросить место", "dogclear")])
+
+        if not picking_location:
+            lines.append(f"Показано собак: {len(dogs)}")
+            page = state["page"]
+            if not dogs:
+                lines.append("Ничего не найдено. Измените фильтр.")
+            for dog in self._slice(dogs, page):
+                rows.append(
+                    [
+                        (
+                            f"{marks(dog, near, today)}{dog['name']}"[:100],
+                            f"dogcard:{dog['id']}",
+                        )
+                    ]
+                )
+            nav = []
+            if page:
+                nav.append(("← Назад", f"dogpage:{page - 1}"))
+            if (page + 1) * PAGE_SIZE < len(dogs):
+                nav.append(("Далее →", f"dogpage:{page + 1}"))
+            if nav:
+                rows.append(nav)
+
+        rows.append([("Главное меню", "home")])
+        return View("\n".join(lines), rows)
+
+
+    async def _scheme_view(self, uid: int) -> View:
+        schemes = await self.service.schemes()
+        if not schemes:
+            return View(
+                "Схема приюта пока не загружена администратором.",
+                [[("К списку собак", "doglist")], [("Главное меню", "home")]],
+            )
+        keys = sorted(schemes, key=lambda k: SCHEME_TITLES.get(k, k))
+        rows = [[(SCHEME_TITLES.get(k, k), f"dogscheme:{k}")] for k in keys]
+        rows += [[("К списку собак", "doglist")], [("Главное меню", "home")]]
+        return View("Схемы приюта:", rows)
+
+    async def _scheme_card(self, uid: int, key: str) -> View:
+        if key not in SCHEME_KEYS:
+            raise ValueError
+        schemes = await self.service.schemes()
+        title = SCHEME_TITLES.get(key, key)
+        back = [
+            [("Схемы", "dogscheme")],
+            [("К списку собак", "doglist")],
+            [("Главное меню", "home")],
+        ]
+        if key not in schemes:
+            return View(f"Схема «{title}» ещё не загружена.", back)
+        photo = await self.service.get_scheme_photo(key)
+        return View(
+            f"Схема «{title}».",
+            back,
+            photo[0] if photo else None,
+            photo[1] if photo else None,
+        )
+
+    def _scheme_admin(self) -> View:
+        return View(
+            "Схемы приюта. Выберите, какую схему загрузить или обновить.",
+            [
+                [("Схема нового приюта", "scheme_manage:new")],
+                [("Схема старого приюта", "scheme_manage:old")],
+                [("Админ-меню", "admin")],
+            ],
+        )
+
+    async def _scheme_manage(self, uid: int, key: str) -> View:
+        schemes = await self.service.schemes()
+        title = SCHEME_TITLES.get(key, key)
+        rows = [
+            [("Схемы приюта", "scheme_admin")],
+            [("Админ-меню", "admin")],
+        ]
+        if key in schemes:
+            photo = await self.service.get_scheme_photo(key)
+            return View(
+                f"Текущая схема «{title}» (её видят волонтёры в меню «Собаки»).",
+                [[("Заменить схему", f"scheme_upload:{key}")], *rows],
+                photo[0] if photo else None,
+                photo[1] if photo else None,
+            )
+        return View(
+            f"Схема «{title}» ещё не загружена.",
+            [[("Загрузить схему", f"scheme_upload:{key}")], *rows],
+        )
+
+    def _scheme_prompt(self, uid: int, text: str | None = None) -> View:
+        key = self.inputs.get(uid, {}).get("scheme_key")
+        title = SCHEME_TITLES.get(key, "приюта")
+        if text is None:
+            text = (
+                f"Пришлите схему «{title}» как изображение (JPEG, PNG или WebP, до 10 МБ). "
+                "/cancel — отменить загрузку."
+            )
+        return View(
+            text,
+            [
+                [("Схемы приюта", "scheme_admin")],
+                [("Админ-меню", "admin")],
+            ],
+        )
+
+    async def _receive_scheme(self, uid: int, attachments: list[Any]) -> View:
+        await self._profile(uid, admin=True)
+        state = self.inputs.get(uid)
+        if not state or state["kind"] != "scheme":
+            return View(
+                "Сначала выберите схему для загрузки.",
+                [[("Схема приюта", "scheme_admin")], [("Админ-меню", "admin")]],
+            )
+        key = state["scheme_key"]
+        title = SCHEME_TITLES.get(key, key)
+        if len(attachments) != 1 or not isinstance(attachments[0], Image):
+            return self._scheme_prompt(
+                uid, f"Пришлите одну схему «{title}» как изображение, не файл и не альбом."
+            )
+        url = getattr(attachments[0].payload, "url", None)
+        if not isinstance(url, str) or not url:
+            raise DomainError("У схемы нет доступной ссылки. Отправьте её ещё раз как изображение.")
+        content = await self.photo_loader(url)
+        await self.service.set_scheme(uid, key, content)
+        self.inputs.pop(uid, None)
+        return View(
+            f"Схема «{title}» сохранена. Волонтёры видят её в меню «Собаки».",
+            [
+                [("Схемы приюта", "scheme_admin")],
                 [("Админ-меню", "admin")],
             ],
         )

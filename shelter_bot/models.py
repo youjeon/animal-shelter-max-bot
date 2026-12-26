@@ -90,3 +90,11 @@ class Outbox(Base):
     status: Mapped[str] = mapped_column(String(20), default="PENDING", index=True)
     available_at: Mapped[datetime] = mapped_column(DateTime, index=True)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class Scheme(Base):
+    __tablename__ = "schemes"
+    key: Mapped[str] = mapped_column(String(20), primary_key=True)
+    photo_data: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, deferred=True)
+    photo_mime: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
