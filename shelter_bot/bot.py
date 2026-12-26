@@ -199,7 +199,9 @@ class BotController:
             if command in {"/cancel", "/start"}:
                 self.inputs.pop(user_id, None)
             if attachments and not command.startswith("/"):
-                return await self._receive_photo(user_id, attachments)
+                state = self.inputs.get(user_id)
+                if state is None or state.get("kind") == "photo":
+                    return await self._receive_photo(user_id, attachments)
             if profile is None:
                 self.inputs[user_id] = {"kind": "register"}
                 if command.startswith("/") or not text:
