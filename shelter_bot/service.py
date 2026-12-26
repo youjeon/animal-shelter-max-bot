@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import re
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -64,6 +65,29 @@ def _date(value):
 def _identity(value):
     if type(value) is not int or not 0 < value < 2**63:
         raise DomainError("Некорректный MAX user_id.")
+    return value
+
+
+_ALBUM_URL_RE = re.compile(r"album-\d+_(\d+)")
+
+
+def _album_id_from_url(url):
+    if not url:
+        return None
+    match = _ALBUM_URL_RE.search(url)
+    return int(match.group(1)) if match else None
+
+
+def _birth_year(value):
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if isinstance(value, str):
+        try:
+            value = int(value.strip())
+        except ValueError:
+            raise DomainError("Год рождения: укажите число, например 2020.") from None
+    if not isinstance(value, int) or not 1990 <= value <= datetime.now().year:
+        raise DomainError("Год рождения: укажите корректный год (1990 — текущий).")
     return value
 
 
@@ -266,7 +290,7 @@ class ShelterService:
                 self._enqueue(session)
             return await self._booking_dict(session, booking)
 
-    async def add_dog(self, admin_id, name, sector, enclosure, vk_group="legacy", location_note=""):
+    async def add_dog(self, admin_id, name, sector, enclosure, vk_group="legacy", location_note="", birth_year=None, vk_album_url=""):
         fields = self._dog_fields(
             {
                 "name": name,
@@ -274,6 +298,8 @@ class ShelterService:
                 "enclosure": enclosure,
                 "vk_group": vk_group,
                 "location_note": location_note,
+                "birth_year": birth_year,
+                "vk_album_url": vk_album_url,
             }
         )
         async with self._dog_transaction() as session:
@@ -292,6 +318,8 @@ class ShelterService:
             "enclosure": "Вольер",
             "vk_group": "Группа VK",
             "location_note": "Ориентиры",
+            "vk_album_url": "Альбом VK",
+            "birth_year": "Год рождения",
         }
         limits = {
             "name": 200,
@@ -299,14 +327,23 @@ class ShelterService:
             "enclosure": 100,
             "vk_group": 200,
             "location_note": 2000,
+            "vk_album_url": 500,
         }
         allowed = labels.keys()
         if not fields or fields.keys() - allowed:
             raise DomainError("Недопустимые поля карточки собаки.")
-        return {
-            k: _text(v, labels[k], max_length=limits[k], empty=k == "location_note")
-            for k, v in fields.items()
-        }
+        result = {}
+        for key, value in fields.items():
+            if key == "birth_year":
+                result[key] = _birth_year(value)
+            else:
+                result[key] = _text(
+                    value,
+                    labels[key],
+                    max_length=limits[key],
+                    empty=key in {"location_note", "vk_album_url"},
+                )
+        return result
 
     async def edit_dog(self, admin_id, dog_id, **fields):
         fields = self._dog_fields(fields)
@@ -369,6 +406,40 @@ class ShelterService:
                 {**_record(v), "completed_count": count, "is_admin": v.max_user_id in admin_ids}
                 for v, count in rows
             ]
+
+    async def volunteer_detail(self, admin_id, target_user_id):
+        async with self.db.sessions() as session:
+            await self._actor(session, admin_id, admin=True)
+            volunteer = await session.scalar(
+                select(Volunteer).where(Volunteer.max_user_id == target_user_id)
+            )
+            if volunteer is None:
+                raise DomainError("Волонтёр не найден.")
+            volunteer_record = {
+                **_record(volunteer),
+                "is_admin": await session.get(Admin, target_user_id) is not None,
+            }
+            bookings = [
+                await self._booking_dict(session, b)
+                for b in await session.scalars(
+                    select(Booking)
+                    .where(Booking.volunteer_id == volunteer.id)
+                    .order_by(Booking.walk_date.desc(), Booking.id.desc())
+                )
+            ]
+        today = _today()
+        upcoming = [
+            b for b in bookings
+            if b["status"] == "BOOKED" and date.fromisoformat(b["walk_date"]) >= today
+        ]
+        past = [b for b in bookings if date.fromisoformat(b["walk_date"]) < today]
+        completed = [b for b in bookings if b["status"] == "COMPLETED"]
+        return {
+            "volunteer": volunteer_record,
+            "upcoming": upcoming,
+            "past": past,
+            "completed": completed,
+        }
 
     async def set_blocked(self, admin_id, target_user_id, blocked):
         async with self.db.transaction() as session:
@@ -436,13 +507,20 @@ class ShelterService:
                 select(Dog)
                 .where(
                     Dog.status == "ACTIVE",
+                    Dog.kind == "DOG",
                     (Dog.last_walk_date.is_(None))
                     | (Dog.last_walk_date < _today() - timedelta(days=stale_days)),
                 )
                 .order_by(Dog.last_walk_date.asc(), Dog.id)
             )
+            cat_visits = await session.scalar(
+                select(func.count(Booking.id))
+                .join(Dog, Booking.dog_id == Dog.id)
+                .where(Dog.kind == "CAT", *completed)
+            )
             return {
                 "total": total,
+                "cat_visits": cat_visits,
                 "top_volunteers": [{**_record(v), "completed_count": n} for v, n in volunteers],
                 "top_dogs": [{**_record(d), "completed_count": n} for d, n in dogs],
                 "stale_dogs": [_record(d) for d in stale],
@@ -497,7 +575,10 @@ class ShelterService:
             if self._photo_cache_fresh(dog):
                 return dog.photo_url
             album_id = dog.vk_album_id
+            album_url = dog.vk_album_url
             name = dog.name
+        if album_id is None:
+            album_id = _album_id_from_url(album_url)
         if album_id is None:
             album_id = await vk.find_album_id(name)
             if album_id is None:

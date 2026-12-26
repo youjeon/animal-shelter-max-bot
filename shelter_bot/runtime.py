@@ -238,6 +238,13 @@ async def import_dogs(settings, csv_path: str = "seed/dogs.csv", update: bool = 
                     sector = (row.get("sector") or "").strip()
                     enclosure = (row.get("enclosure") or "").strip()
                     note = (row.get("location_note") or "").strip()
+                    kind = (row.get("kind") or "DOG").strip() or "DOG"
+                    raw_year = (row.get("birth_year") or "").strip()
+                    try:
+                        birth_year = int(raw_year) if raw_year else None
+                    except ValueError:
+                        birth_year = None
+                    vk_album_url = (row.get("vk_album_url") or "").strip()
                     if not name or not sector or not enclosure:
                         skipped += 1
                         continue
@@ -250,10 +257,16 @@ async def import_dogs(settings, csv_path: str = "seed/dogs.csv", update: bool = 
                             existing.sector != sector
                             or existing.enclosure != enclosure
                             or (existing.location_note or "") != note
+                            or (existing.kind or "DOG") != kind
+                            or existing.birth_year != birth_year
+                            or (existing.vk_album_url or "") != vk_album_url
                         ):
                             existing.sector = sector
                             existing.enclosure = enclosure
                             existing.location_note = note
+                            existing.kind = kind
+                            existing.birth_year = birth_year
+                            existing.vk_album_url = vk_album_url
                             updated += 1
                         else:
                             skipped += 1
@@ -264,6 +277,9 @@ async def import_dogs(settings, csv_path: str = "seed/dogs.csv", update: bool = 
                             sector=sector,
                             enclosure=enclosure,
                             location_note=note,
+                            kind=kind,
+                            birth_year=birth_year,
+                            vk_album_url=vk_album_url,
                         )
                     )
                     created += 1

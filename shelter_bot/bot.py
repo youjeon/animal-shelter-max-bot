@@ -305,15 +305,20 @@ class BotController:
                 day, page = self._date(parts[1]), self._page(parts[2])
                 dogs = await self.service.available_dogs(user_id, day)
                 rows = [
-                    [(dog["name"][:100], f"dog:{dog['id']}:{day}")]
+                    [
+                        (
+                            f"{'🐱 ' if dog.get('kind') == 'CAT' else ''}{dog['name']}"[:100],
+                            f"dog:{dog['id']}:{day}",
+                        )
+                    ]
                     for dog in self._slice(dogs, page)
                 ]
                 rows += self._nav(len(dogs), page, f"date:{day}")
                 rows += [[("Выбрать другую дату", "/walk")], [("Главное меню", "home")]]
                 return View(
-                    f"Свободные собаки на {day:%d.%m.%Y}:"
+                    f"Свободные собаки и кошки на {day:%d.%m.%Y}:"
                     if dogs
-                    else f"На {day:%d.%m.%Y} свободных собак нет.",
+                    else f"На {day:%d.%m.%Y} свободных нет.",
                     rows,
                 )
             if action in {"dog", "book"} and len(parts) == 3:
@@ -394,14 +399,39 @@ class BotController:
             buttons.append(("Далее →", f"{prefix}:{page + 1}"))
         return [buttons] if buttons else []
 
+    @staticmethod
+    def _years(n: int) -> str:
+        n = int(n)
+        if 11 <= n % 100 <= 14:
+            return "лет"
+        last = n % 10
+        if last == 1:
+            return "год"
+        if 2 <= last <= 4:
+            return "года"
+        return "лет"
+
     async def _card(self, uid: int, dog: dict, buttons: list[list[Button]]) -> View:
-        photo = await self.service.get_dog_photo(uid, dog["id"]) if dog.get("has_photo") else None
+        has_source = dog.get("has_photo") or bool(dog.get("vk_album_url"))
+        photo = await self.service.get_dog_photo(uid, dog["id"]) if has_source else None
+        lines = [
+            dog["name"],
+            f"Вид: {'Кошки' if dog.get('kind') == 'CAT' else 'Собака'}",
+            f"Сектор: {dog['sector']}",
+            f"Вольер: {dog['enclosure']}",
+            f"Где найти: {dog.get('location_note') or 'Уточните у сотрудника приюта'}",
+        ]
+        if dog.get("birth_year"):
+            age = max(0, self.today().year - dog["birth_year"])
+            lines.append(f"Возраст: ≈ {age} {self._years(age)}")
+        lines.append(f"Последняя прогулка: {dog.get('last_walk_date') or 'Пока нет'}")
+        if dog.get("vk_album_url"):
+            lines.append(f"Альбом VK: {dog['vk_album_url']}")
+        lines.append(f"Статус: {'В архиве' if dog['status'] == 'ARCHIVED' else 'Активна'}")
+        if not photo:
+            lines.append("Фото пока отсутствует.")
         return View(
-            f"{dog['name']}\nСектор: {dog['sector']}\nВольер: {dog['enclosure']}\n"
-            f"Где найти: {dog.get('location_note') or 'Уточните у сотрудника приюта'}\n"
-            f"Последняя прогулка: {dog.get('last_walk_date') or 'Пока нет'}\n"
-            f"Статус: {'В архиве' if dog['status'] == 'ARCHIVED' else 'Активна'}"
-            + ("\nФото пока отсутствует." if not photo else ""),
+            "\n".join(lines),
             buttons + [[("Главное меню", "home")]],
             photo[0] if photo else None,
             photo[1] if photo else None,
@@ -444,7 +474,7 @@ class BotController:
             rows = [
                 [
                     (
-                        f"{'[Архив] ' if d['status'] == 'ARCHIVED' else ''}{d['name']}"[:100],
+                        f"{'[Архив] ' if d['status'] == 'ARCHIVED' else ''}{'🐱 ' if d.get('kind') == 'CAT' else ''}{d['name']}"[:100],
                         f"manage:{d['id']}",
                     )
                 ]
@@ -466,6 +496,8 @@ class BotController:
                     ("sector", "Сектор"),
                     ("enclosure", "Вольер"),
                     ("location_note", "Описание места"),
+                    ("birth_year", "Год рождения"),
+                    ("vk_album_url", "Альбом VK"),
                 )
             ]
             if dog["status"] == "ARCHIVED":
@@ -481,13 +513,19 @@ class BotController:
             return await self._card(uid, dog, rows)
         if action == "edit" and len(parts) == 3:
             dog_id = self._id(parts[1])
-            if parts[2] not in {"name", "sector", "enclosure", "location_note"}:
+            if parts[2] not in {"name", "sector", "enclosure", "location_note", "birth_year", "vk_album_url"}:
                 raise ValueError
             await self.service.dog(uid, dog_id)
+            prompts = {
+                "name": "Напишите новую кличку.",
+                "sector": "Напишите новый сектор.",
+                "enclosure": "Напишите новый вольер.",
+                "location_note": "Напишите новое описание. Для пустого — «-».",
+                "birth_year": "Напишите год рождения (например 2020) или «-» для очистки.",
+                "vk_album_url": "Вставьте ссылку на альбом VK или «-» для очистки.",
+            }
             self.inputs[uid] = {"kind": "edit", "dog_id": dog_id, "field": parts[2]}
-            return self._back(
-                "Напишите новое значение. Для пустого описания — «-». /cancel — отменить."
-            )
+            return self._back(prompts[parts[2]])
         if action in {"archive", "force", "restore"} and len(parts) == 2:
             dog_id = self._id(parts[1])
             if action == "restore":
@@ -522,17 +560,38 @@ class BotController:
             )
         if action == "volunteer" and len(parts) == 2:
             target = self._id(parts[1])
-            person = next(
-                (p for p in await self.service.volunteers(uid) if p["max_user_id"] == target), None
-            )
-            if person is None:
-                raise DomainError("Волонтёр не найден.")
+            detail = await self.service.volunteer_detail(uid, target)
+            person = detail["volunteer"]
             blocked = person["status"] == "BLOCKED"
+            labels = {"BOOKED": "Записан", "COMPLETED": "Подтверждён", "CANCELLED": "Отменён"}
+            lines = [
+                person["full_name"],
+                f"MAX ID: {target}",
+                f"Дата регистрации: {(person.get('registered_at') or 'не сохранена')[:10]}",
+                f"Статус: {'Заблокирован' if blocked else 'Активен'}",
+                "",
+                "📅 Текущие и ближайшие записи:",
+            ]
+            if detail["upcoming"]:
+                for b in detail["upcoming"]:
+                    lines.append(f"• {b['dog_name']} — {b['walk_date']} ({labels.get(b['status'], b['status'])})")
+            else:
+                lines.append("Нет.")
+            lines += ["", "🕓 Прошедшие записи:"]
+            if detail["past"]:
+                for b in detail["past"]:
+                    lines.append(f"• {b['dog_name']} — {b['walk_date']} ({labels.get(b['status'], b['status'])})")
+            else:
+                lines.append("Нет.")
+            lines += ["", "📊 Статистика прогулок:"]
+            if detail["completed"]:
+                for b in detail["completed"]:
+                    lines.append(f"• {b['walk_date']} — {b['dog_name']}")
+                lines.append(f"Всего подтверждённых: {len(detail['completed'])}")
+            else:
+                lines.append("Пока нет подтверждённых прогулок.")
             return View(
-                f"{person['full_name']}\nMAX ID: {target}\n"
-                f"Дата регистрации: {(person.get('registered_at') or 'не сохранена')[:10]}\n"
-                f"{'Заблокирован' if blocked else 'Активен'}\n"
-                f"Прогулок: {person.get('completed_count', 0)}",
+                "\n".join(lines)[:3900],
                 [
                     [
                         (
@@ -609,6 +668,8 @@ class BotController:
             uid, month, stale_days=getattr(self.settings, "stale_days", 7)
         )
         lines = [f"Отчёт за {month:%m.%Y}", f"Всего прогулок: {report['total']}"]
+        if report.get("cat_visits"):
+            lines.append(f"Визитов к кошкам: {report['cat_visits']}")
         for key, title, label in (
             ("top_volunteers", "Лучшие волонтёры", "full_name"),
             ("top_dogs", "Самые популярные собаки", "name"),
@@ -656,8 +717,9 @@ class BotController:
             self.inputs.pop(uid, None)
             return view
         if kind == "edit":
-            value = "" if text == "-" and state["field"] == "location_note" else text
-            dog = await self.service.edit_dog(uid, state["dog_id"], **{state["field"]: value})
+            field = state["field"]
+            value = "" if text == "-" and field in {"location_note", "vk_album_url", "birth_year"} else text
+            dog = await self.service.edit_dog(uid, state["dog_id"], **{field: value})
             self.inputs.pop(uid, None)
             return View("Данные собаки обновлены.", [[("Карточка", f"manage:{dog['id']}")]])
         if kind == "add":

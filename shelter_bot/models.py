@@ -42,8 +42,10 @@ class Dog(Base):
     sector: Mapped[str] = mapped_column(String(100))
     enclosure: Mapped[str] = mapped_column(String(100))
     location_note: Mapped[str] = mapped_column(Text, default="")
+    birth_year: Mapped[int | None] = mapped_column(Integer, nullable=True)
     vk_group: Mapped[str] = mapped_column(String(200), default="legacy")
     vk_album_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    vk_album_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     photo_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     photo_cached_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     photo_data: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, deferred=True)
@@ -53,6 +55,7 @@ class Dog(Base):
     )
     last_walk_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     status: Mapped[str] = mapped_column(String(20), default="ACTIVE")
+    kind: Mapped[str] = mapped_column(String(20), default="DOG")
 
 
 class Booking(Base):

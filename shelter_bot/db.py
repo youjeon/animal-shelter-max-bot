@@ -32,6 +32,9 @@ class Database:
                     "photo_data": binary_type,
                     "photo_mime": "VARCHAR(50)",
                     "photo_updated_at": "TIMESTAMP",
+                    "kind": "VARCHAR(20)",
+                    "birth_year": "INTEGER",
+                    "vk_album_url": "TEXT",
                 },
             }.items():
                 columns = await connection.run_sync(
@@ -44,6 +47,7 @@ class Database:
                         await connection.execute(
                             text(f"ALTER TABLE {table} ADD COLUMN {column} {sql_type}")
                         )
+            await connection.execute(text("UPDATE dogs SET kind='DOG' WHERE kind IS NULL"))
         async with self.transaction() as session:
             for user_id in admin_ids:
                 if not await session.scalar(select(Admin).where(Admin.max_user_id == user_id)):

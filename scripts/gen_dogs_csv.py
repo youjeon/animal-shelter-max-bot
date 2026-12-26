@@ -78,6 +78,7 @@ def main(argv):
             "enclosure": (r.get("C") or "").strip(),
             "name": name,
             "note": (r.get("E") or "").strip(),
+            "kind": "CAT" if name == "Котики" else "DOG",
         })
 
     for r in records:
@@ -101,9 +102,9 @@ def main(argv):
 
     with open(args.output, "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
-        w.writerow(["name", "sector", "enclosure", "location_note"])
+        w.writerow(["name", "sector", "enclosure", "location_note", "kind", "birth_year", "vk_album_url"])
         for r in records:
-            w.writerow([r["name"], r["sector"], r["enclosure"], r["note"]])
+            w.writerow([r["name"], r["sector"], r["enclosure"], r["note"], r["kind"], "", ""])
 
     print("Записано собак: %d в %s" % (len(records), args.output))
     return 0
