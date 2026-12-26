@@ -16,6 +16,7 @@ log = logging.getLogger(__name__)
 
 PHOTO_CACHE_TTL = timedelta(hours=24)
 SCHEME_KEYS = ("new", "old")
+CONFIRM_WINDOW_DAYS = 30
 
 
 class DomainError(Exception):
@@ -90,6 +91,11 @@ def _birth_year(value):
     if not isinstance(value, int) or not 1990 <= value <= datetime.now().year:
         raise DomainError("Год рождения: укажите корректный год (1990 — текущий).")
     return value
+
+
+def confirm_window_ok(value, today, days=CONFIRM_WINDOW_DAYS):
+    """True, если дата в окне подтверждения: сегодня или не более `days` дней назад."""
+    return today - timedelta(days=days) <= value <= today
 
 
 class ShelterService:
@@ -282,7 +288,11 @@ class ShelterService:
                 return []
             query = select(Booking).where(Booking.volunteer_id == volunteer.id)
             if confirmable:
-                query = query.where(Booking.status == "BOOKED", Booking.walk_date <= _today())
+                query = query.where(
+                    Booking.status == "BOOKED",
+                    Booking.walk_date <= _today(),
+                    Booking.walk_date >= _today() - timedelta(days=CONFIRM_WINDOW_DAYS),
+                )
             query = query.order_by(Booking.walk_date.desc(), Booking.id.desc())
             return [await self._booking_dict(session, b) for b in await session.scalars(query)]
 
@@ -294,6 +304,11 @@ class ShelterService:
                 raise DomainError("Отменённую запись нельзя подтвердить.")
             if booking.walk_date > today:
                 raise DomainError("Будущую прогулку пока нельзя подтвердить.")
+            if not confirm_window_ok(booking.walk_date, today):
+                raise DomainError(
+                    f"Подтвердить можно только прогулку за сегодня или последние "
+                    f"{CONFIRM_WINDOW_DAYS} дней."
+                )
             if booking.status != "COMPLETED":
                 dog = await self._dog(session, booking.dog_id, lock=True)
                 booking.status = "COMPLETED"
@@ -312,6 +327,45 @@ class ShelterService:
                 booking.status = "CANCELLED"
                 self._enqueue(session)
             return await self._booking_dict(session, booking)
+
+    async def complete_walk(self, user_id, dog_id, walk_date, today=None):
+        """Подтверждает прогулку без предварительной записи.
+
+        Допустимые даты — сегодня и прошедшие дни в пределах CONFIRM_WINDOW_DAYS.
+        """
+        today = _date(today) if today is not None else _today()
+        walk_date = _date(walk_date)
+        if walk_date > today:
+            raise DomainError("Нельзя подтвердить прогулку на будущую дату.")
+        if not confirm_window_ok(walk_date, today):
+            raise DomainError(
+                f"Подтвердить можно только за сегодня или последние {CONFIRM_WINDOW_DAYS} дней."
+            )
+        try:
+            async with self.db.transaction() as session:
+                volunteer, _ = await self._actor(session, user_id, lock=True)
+                if volunteer is None:
+                    raise DomainError("Сначала зарегистрируйтесь через /start.")
+                dog = await self._dog(session, dog_id, lock=True)
+                if dog.status != "ACTIVE":
+                    raise DomainError("Собака находится в архиве.")
+                booking = Booking(
+                    volunteer_id=volunteer.id,
+                    dog_id=dog.id,
+                    walk_date=walk_date,
+                    status="COMPLETED",
+                    confirmed_at=datetime.now(UTC),
+                )
+                session.add(booking)
+                await session.flush()
+                if dog.last_walk_date is None or walk_date > dog.last_walk_date:
+                    dog.last_walk_date = walk_date
+                self._enqueue(session)
+                return await self._booking_dict(session, booking)
+        except IntegrityError as exc:
+            raise DomainError(
+                "На эту дату с этой собакой уже есть прогулка (запись или подтверждение)."
+            ) from exc
 
     async def add_dog(self, admin_id, name, sector, enclosure, vk_group="legacy", location_note="", birth_year=None, vk_album_url=""):
         fields = self._dog_fields(

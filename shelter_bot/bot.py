@@ -33,7 +33,7 @@ from shelter_bot.dog_menu import (
     matches_location,
     name_key,
 )
-from shelter_bot.service import DomainError, SCHEME_KEYS
+from shelter_bot.service import CONFIRM_WINDOW_DAYS, DomainError, SCHEME_KEYS
 
 logger = logging.getLogger(__name__)
 Button = tuple[str, str]
@@ -323,6 +323,8 @@ class BotController:
                 return self._back("Напишите дату в формате ДД.ММ.ГГГГ. /cancel — отменить ввод.")
             if payload == "doglist":
                 return await self._dogs_menu(user_id)
+            if payload == "adhoc":
+                return await self._adhoc_dogs(user_id, 0)
             if payload == "dogscheme":
                 return await self._scheme_view(user_id)
             if payload.startswith("dogscheme:"):
@@ -364,6 +366,22 @@ class BotController:
                 return await self._dogs_menu(user_id)
             parts = payload.split(":")
             action = parts[0]
+            if action == "adhoc_list" and len(parts) == 2:
+                return await self._adhoc_dogs(user_id, self._page(parts[1]))
+            if action == "adhoc_dog" and len(parts) == 2:
+                return await self._adhoc_date_menu(user_id, self._id(parts[1]))
+            if action == "adhoc_date" and len(parts) == 3:
+                return await self._confirm_adhoc(
+                    user_id, self._id(parts[1]), self._confirm_date(parts[2])
+                )
+            if action == "adhoc_custom" and len(parts) == 2:
+                dog_id = self._id(parts[1])
+                await self.service.dog(user_id, dog_id)
+                self.inputs[user_id] = {"kind": "adhoc_date", "dog_id": dog_id}
+                return self._back(
+                    f"Напишите дату в формате ДД.ММ.ГГГГ (за последние {CONFIRM_WINDOW_DAYS} дней). "
+                    "/cancel — отменить."
+                )
             if action == "date" and len(parts) == 3:
                 day, page = self._date(parts[1]), self._page(parts[2])
                 dogs = await self.service.available_dogs(user_id, day)
@@ -521,6 +539,8 @@ class BotController:
         if not walks:
             lines.append("Пока записей нет.")
         rows += self._nav(len(walks), page, "confirmable" if confirmable else "walks")
+        if confirmable:
+            rows.append([("Подтвердить без записи", "adhoc")])
         rows += [[("Записаться", "/walk")], [("Главное меню", "home")]]
         return View("\n".join(lines), rows)
 
@@ -787,6 +807,10 @@ class BotController:
             day = datetime.strptime(text, "%d.%m.%Y").date()
             self._date(day.isoformat())
             return await self.handle_callback(uid, f"date:{day}:0")
+        if kind == "adhoc_date":
+            day = datetime.strptime(text, "%d.%m.%Y").date()
+            day = self._confirm_date(day.isoformat())
+            return await self._confirm_adhoc(uid, state["dog_id"], day)
         if kind == "report":
             month = datetime.strptime(text, "%m.%Y").date().replace(day=1)
             view = await self._report(uid, month)
@@ -1129,6 +1153,72 @@ class BotController:
                 [("Схемы приюта", "scheme_admin")],
                 [("Админ-меню", "admin")],
             ],
+        )
+
+
+    def _confirm_date(self, value: str) -> date:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            raise ValueError
+        result = date.fromisoformat(value)
+        today = self.today()
+        if not today - timedelta(days=CONFIRM_WINDOW_DAYS) <= result <= today:
+            raise DomainError(
+                f"Подтвердить можно за сегодняшнюю или прошедшие даты "
+                f"в течение последних {CONFIRM_WINDOW_DAYS} дней."
+            )
+        return result
+
+    async def _confirm_adhoc(self, uid: int, dog_id: int, day: date) -> View:
+        booking = await self.service.complete_walk(uid, dog_id, day)
+        return View(
+            f"Прогулка подтверждена: {booking['dog_name']}, {day:%d.%m.%Y}. Спасибо!",
+            [
+                [("Подтвердить ещё", "adhoc")],
+                [("Мои записи", "/my_walks")],
+                [("Главное меню", "home")],
+            ],
+        )
+
+    async def _adhoc_dogs(self, uid: int, page: int) -> View:
+        dogs = await self.service.dogs(uid)
+        rows = [
+            [
+                (
+                    f"{'🐱 ' if d.get('kind') == 'CAT' else ''}{d['name']}"[:100],
+                    f"adhoc_dog:{d['id']}",
+                )
+            ]
+            for d in self._slice(dogs, page)
+        ]
+        return View(
+            "Подтвердить прогулку без записи. Выберите собаку:",
+            rows
+            + self._nav(len(dogs), page, "adhoc_list")
+            + [[("Назад к подтверждению", "/confirm")], [("Главное меню", "home")]],
+        )
+
+    async def _adhoc_date_menu(self, uid: int, dog_id: int) -> View:
+        dog = await self.service.dog(uid, dog_id)
+        today = self.today()
+        rows: list[list[Button]] = []
+        for i in range(7):
+            day = today - timedelta(days=i)
+            if i == 0:
+                label = f"Сегодня, {day:%d.%m.%Y}"
+            elif i == 1:
+                label = f"Вчера, {day:%d.%m.%Y}"
+            else:
+                label = day.strftime("%d.%m.%Y")
+            rows.append([(label, f"adhoc_date:{dog_id}:{day}")])
+        rows += [
+            [("Другая дата", f"adhoc_custom:{dog_id}")],
+            [("Выбрать другую собаку", "adhoc")],
+            [("Главное меню", "home")],
+        ]
+        return View(
+            f"Собака: {dog['name']}. Выберите дату прогулки "
+            f"(сегодня или в течение последних {CONFIRM_WINDOW_DAYS} дней):",
+            rows,
         )
 
 
